@@ -1,26 +1,69 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #0e1b30;
+  --foreground: #e6edf3;
+  --card-bg: #171c28;
+  --card-border: #242b3d;
+  --accent: #2196f3;
+  --accent-light: #42a5f5;
+  --positive: #26a69a;
+  --positive-light: #4db6ac;
+  --negative: #ef5350;
+  --highlight: #ffb74d;
+  --highlight-dim: #ff9800;
+  --muted: #8b949e;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-card-bg: var(--card-bg);
+  --color-card-border: var(--card-border);
+  --color-accent: var(--accent);
+  --color-accent-light: var(--accent-light);
+  --color-positive: var(--positive);
+  --color-positive-light: var(--positive-light);
+  --color-negative: var(--negative);
+  --color-highlight: var(--highlight);
+  --color-highlight-dim: var(--highlight-dim);
+  --color-muted: var(--muted);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans), system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+::-webkit-scrollbar {
+  width: 4px;
+}
+::-webkit-scrollbar-track {
+  background: var(--background);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--card-border);
+  border-radius: 2px;
+}
+
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type='number'] {
+  -moz-appearance: textfield;
+}
+
+/* Prevent iOS zoom on input focus */
+@media (max-width: 640px) {
+  input,
+  button,
+  select {
+    font-size: 16px !important;
+  }
 }

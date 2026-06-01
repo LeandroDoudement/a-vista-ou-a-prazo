@@ -1,36 +1,48 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# À Vista ou A Prazo? (Upfront or Installments?) 📊💳
 
-## Getting Started
+A Next.js personal finance calculator that helps you make data-driven decisions on how to pay for purchases. It compares paying **upfront** (via PIX or credit card) versus paying in **installments**, factoring in real-world variables like **CDI yield**, **credit card reward points**, and the **USD/BRL exchange rate**.
 
-First, run the development server:
+## 🎯 Purpose
+
+When buying a high-ticket item, you often face the dilemma: "Should I ask for a discount and pay upfront with PIX, or just put it on my credit card in 12 installments?"
+
+This tool answers that by calculating the **effective final cost** of three scenarios:
+1. **Upfront (Credit Card):** Your money earns 1 month of CDI yield before the bill arrives, and you earn credit card points.
+2. **Upfront (PIX):** You pay immediately. No yield, no points.
+3. **Installments (Credit Card):** Your remaining balance continues to earn CDI over the months, and you earn points on the total purchase.
+
+The calculator also provides a **Breakeven Analysis** (Valor para valer a pena), which gives you the exact target price you should negotiate for to make paying upfront mathematically superior to paying in installments.
+
+## 🚀 Tech Stack
+
+- **Framework:** Next.js 16 (App Router)
+- **Styling:** Tailwind CSS v4 (Custom Trading Terminal dark theme)
+- **Charts:** Recharts
+- **Language:** TypeScript
+- **Package Manager:** pnpm
+
+## 🔄 Live Data APIs
+
+The tool fetches live economic data (server-side, to avoid CORS) to ensure accuracy:
+- **CDI Rate:** Fetched directly from the Central Bank of Brazil (BCB).
+- **USD/BRL Exchange Rate:** Fetched from AwesomeAPI (used for converting BRL spend to USD-based reward points).
+
+## 🛠️ How to Run Locally
+
+First, clone the repository and install the dependencies:
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
+pnpm install
+```
+
+Then, run the development server:
+
+```bash
 pnpm dev
-# or
-bun dev
 ```
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## ⚙️ Configuration (Reward Systems)
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Currently, the points system is modeled after the **C6 Bank** rewards program. You can easily add or modify reward systems (like Livelo, Esfera, etc.) by editing the `REWARD_SYSTEMS` constant in `app/lib/calculator.ts`.
