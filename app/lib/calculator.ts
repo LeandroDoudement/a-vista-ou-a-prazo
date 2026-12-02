@@ -17,12 +17,25 @@ export const REWARD_SYSTEMS: Record<string, RewardSystem> = {
     cashbackBRL: 0.05,
     pointsPerCashbackUnit: 2.5,
   },
+  // Cartão sem programa de pontos: nenhum cashback nas compras
+  none: {
+    name: "Sem pontuação",
+    pointsPerDollar: 0,
+    cashbackBRL: 0,
+    pointsPerCashbackUnit: 1,
+  },
 };
 
 // ---- Cálculos ----
 
+export type ScenarioKey = "pix" | "cartao" | "parcelado";
+
 export interface CalculationInput {
-  valorVista: number;
+  /** Preço à vista pagando no PIX */
+  valorPix: number;
+  /** Preço à vista no cartão de crédito (1x) */
+  valorCartao: number;
+  /** Soma de todas as parcelas no cartão */
   valorParcelado: number;
   numParcelas: number;
   cdiAnual: number; // % anual
@@ -31,29 +44,45 @@ export interface CalculationInput {
 }
 
 export interface ScenarioResult {
+  key: ScenarioKey;
   label: string;
-  custoEfetivo: number;
+  custoEfetivo: number; // preço bruto pago
   rendimentoCDI: number;
   cashbackPontos: number;
   custoFinal: number; // custoEfetivo - rendimentoCDI - cashbackPontos
 }
 
 export interface BreakevenInfo {
-  label: string;
   valorAtual: number;
+  /** Preço que faria a opção empatar com a melhor */
   valorBreakeven: number;
   desconto: number;
   descontoPct: number;
   dica: string;
 }
 
+export interface RankedScenario extends ScenarioResult {
+  /** 1 = melhor opção */
+  posicao: number;
+  /** Quanto custa a mais que a melhor opção */
+  diferenca: number;
+  diferencaPct: number;
+  // Decomposição da diferença, sempre em relação à melhor opção:
+  // diferenca = deltaPreco - deltaCDI - deltaPontos
+  deltaPreco: number;
+  deltaCDI: number;
+  deltaPontos: number;
+  /** null para a melhor opção */
+  breakeven: BreakevenInfo | null;
+}
+
 export interface CalculationResult {
-  vistaCartao: ScenarioResult;
-  vistaPix: ScenarioResult;
-  parcelado: ScenarioResult;
-  melhor: string;
-  breakevens: BreakevenInfo[];
-  chartData: { mes: string; vistaCartao: number; vistaPix: number; parcelado: number }[];
+  /** Pontuação do cartão usada no cálculo */
+  rewardSystem: RewardSystem;
+  /** Opções ordenadas do menor para o maior custo final */
+  ranking: RankedScenario[];
+  /** Valor ainda não pago em cada opção, mês a mês */
+  chartData: ({ mes: string } & Record<ScenarioKey, number>)[];
 }
 
 /**
@@ -81,204 +110,137 @@ function cashbackRatePerBRL(usdBrl: number, system: RewardSystem): number {
 }
 
 /**
- * Calcula o custo final do parcelado para um dado valorParcelado,
- * mantendo valorVista (capital) e N fixos.
+ * Rendimento CDI acumulado no parcelado. A cada mês rende o valor que ainda
+ * falta pagar: 1500 em 15x rende sobre 1500 no mês 1, 1400 no mês 2, e assim
+ * por diante. O rendimento de um mês não entra no saldo do mês seguinte.
  */
-function custoFinalParcelado(
-  valorVista: number,
-  valorParcelado: number,
-  N: number,
-  taxaMensal: number,
-  usdBrl: number,
-  system: RewardSystem
-): number {
+function rendimentoParcelado(valorParcelado: number, N: number, taxaMensal: number): number {
   const valorParcela = valorParcelado / N;
   let rendimento = 0;
-  let saldo = valorVista;
   for (let k = 1; k <= N; k++) {
-    const r = saldo * taxaMensal;
-    rendimento += r;
-    saldo = saldo + r - valorParcela;
-    if (saldo < 0) saldo = 0;
+    const aindaNaoPago = valorParcelado - (k - 1) * valorParcela;
+    rendimento += aindaNaoPago * taxaMensal;
   }
-  const cb = calcCashback(valorParcelado, usdBrl, system);
-  return valorParcelado - rendimento - cb;
+  return rendimento;
+}
+
+function buildScenario(
+  key: ScenarioKey,
+  label: string,
+  preco: number,
+  rendimento: number,
+  cashback: number
+): ScenarioResult {
+  const rendimentoCDI = round(rendimento);
+  const cashbackPontos = round(cashback);
+  return {
+    key,
+    label,
+    custoEfetivo: preco,
+    rendimentoCDI,
+    cashbackPontos,
+    // A partir dos valores já arredondados, para a conta exibida fechar no centavo
+    custoFinal: round(preco - rendimentoCDI - cashbackPontos),
+  };
 }
 
 export function calculate(input: CalculationInput): CalculationResult {
   const system = REWARD_SYSTEMS[input.rewardSystemKey] || REWARD_SYSTEMS.c6;
   const taxaMensal = cdiMensal(input.cdiAnual);
+  const cbRate = cashbackRatePerBRL(input.usdBrl, system);
   const N = input.numParcelas;
   const valorParcela = input.valorParcelado / N;
 
-  // ── 1. À vista no cartão ──
-  // Dinheiro fica rendendo 1 mês (até a fatura chegar)
-  const rendimento1Mes = input.valorVista * taxaMensal;
-  const cashbackCartaoVista = calcCashback(input.valorVista, input.usdBrl, system);
-  const custoCartaoVista = input.valorVista - rendimento1Mes - cashbackCartaoVista;
+  // ── 1. À vista no PIX ──
+  // Paga na hora: sem rendimento, sem pontos
+  const vistaPix = buildScenario("pix", "À Vista (PIX)", input.valorPix, 0, 0);
 
-  // ── 2. À vista no PIX ──
-  // Paga na hora, sem rendimento, sem pontos
-  const custoPix = input.valorVista;
-
-  // ── 3. Parcelado ──
-  // Dinheiro rende enquanto ainda não foi pago
-  // Mês 0: tem valorVista no bolso
-  // Mês 1: paga 1a parcela, rende sobre (valorVista)
-  // Mês 2: paga 2a parcela, rende sobre (valorVista - 1*parcela)
-  // ...
-  // Mês k: paga k-ésima parcela, rende sobre (valorVista - (k-1)*parcela)
-  let rendimentoParcelado = 0;
-  let saldoAtual = input.valorVista; // dinheiro que ainda está rendendo
-
-  for (let k = 1; k <= N; k++) {
-    // No início do mês k, o saldo rende
-    const rendMes = saldoAtual * taxaMensal;
-    rendimentoParcelado += rendMes;
-    // Ao final do mês k, paga a parcela
-    saldoAtual = saldoAtual + rendMes - valorParcela;
-    if (saldoAtual < 0) saldoAtual = 0;
-  }
-
-  const cashbackParcelado = calcCashback(input.valorParcelado, input.usdBrl, system);
-  const custoParcelado = input.valorParcelado - rendimentoParcelado - cashbackParcelado;
-
-  // ── Chart data: saldo ao longo dos meses ──
-  const chartData: CalculationResult["chartData"] = [];
-
-  // Vista Cartão: paga tudo mês 1, mas rende 1 mês
-  // Vista PIX: paga tudo mês 0
-  // Parcelado: paga parcela por mês
-
-  let saldoCartao = input.valorVista; // tem o dinheiro no mês 0
-  let saldoPix = 0; // já pagou
-  let saldoParc = input.valorVista; // tem o dinheiro
-
-  chartData.push({
-    mes: "Mês 0",
-    vistaCartao: round(saldoCartao),
-    vistaPix: round(saldoPix),
-    parcelado: round(saldoParc),
-  });
-
-  for (let m = 1; m <= N; m++) {
-    // Cartão: mês 1 paga tudo, depois saldo = 0
-    if (m === 1) {
-      saldoCartao = saldoCartao * (1 + taxaMensal) - input.valorVista;
-    } else {
-      saldoCartao = saldoCartao * (1 + taxaMensal);
-    }
-    if (saldoCartao < 0) saldoCartao = 0;
-
-    // PIX: já pagou
-    saldoPix = 0;
-
-    // Parcelado
-    saldoParc = saldoParc * (1 + taxaMensal) - valorParcela;
-    if (saldoParc < 0) saldoParc = 0;
-
-    chartData.push({
-      mes: `Mês ${m}`,
-      vistaCartao: round(saldoCartao),
-      vistaPix: round(saldoPix),
-      parcelado: round(saldoParc),
-    });
-  }
-
-  // ── Resultados ──
-  const vistaCartao: ScenarioResult = {
-    label: "À Vista (Cartão)",
-    custoEfetivo: input.valorVista,
-    rendimentoCDI: round(rendimento1Mes),
-    cashbackPontos: round(cashbackCartaoVista),
-    custoFinal: round(custoCartaoVista),
-  };
-
-  const vistaPix: ScenarioResult = {
-    label: "À Vista (PIX)",
-    custoEfetivo: input.valorVista,
-    rendimentoCDI: 0,
-    cashbackPontos: 0,
-    custoFinal: round(custoPix),
-  };
-
-  const parcelado: ScenarioResult = {
-    label: `Parcelado (${N}x)`,
-    custoEfetivo: input.valorParcelado,
-    rendimentoCDI: round(rendimentoParcelado),
-    cashbackPontos: round(cashbackParcelado),
-    custoFinal: round(custoParcelado),
-  };
-
-  const scenarios = [vistaCartao, vistaPix, parcelado];
-  const melhorScenario = scenarios.reduce((a, b) =>
-    a.custoFinal < b.custoFinal ? a : b
+  // ── 2. À vista no cartão ──
+  // O preço do cartão fica rendendo 1 mês (até a fatura chegar)
+  const vistaCartao = buildScenario(
+    "cartao",
+    "À Vista (Cartão)",
+    input.valorCartao,
+    input.valorCartao * taxaMensal,
+    calcCashback(input.valorCartao, input.usdBrl, system)
   );
 
-  // ── Breakeven: para cada cenário que NÃO é o melhor, qual valor precisaria ter? ──
-  const target = melhorScenario.custoFinal;
-  const breakevens: BreakevenInfo[] = [];
-  const cbRate = cashbackRatePerBRL(input.usdBrl, system);
+  // ── 3. Parcelado ──
+  // A cada mês rende o valor que ainda falta pagar
+  const parcelado = buildScenario(
+    "parcelado",
+    `Parcelado (${N}x)`,
+    input.valorParcelado,
+    rendimentoParcelado(input.valorParcelado, N, taxaMensal),
+    calcCashback(input.valorParcelado, input.usdBrl, system)
+  );
 
-  // PIX breakeven: custoFinal = valorVista, então valorVista = target
-  if (vistaPix.label !== melhorScenario.label) {
-    const be = round(target);
-    const desc = round(input.valorVista - be);
-    breakevens.push({
-      label: "À Vista (PIX)",
-      valorAtual: input.valorVista,
-      valorBreakeven: be,
-      desconto: desc,
-      descontoPct: round((desc / input.valorVista) * 100),
-      dica: `Peça desconto para ${fmtBRL(be)} no PIX`,
-    });
-  }
+  // ── Ranking: menor custo final primeiro ──
+  // sort é estável: em caso de empate vale a ordem PIX, cartão, parcelado
+  const ordenados = [vistaPix, vistaCartao, parcelado].sort(
+    (a, b) => a.custoFinal - b.custoFinal
+  );
+  const melhor = ordenados[0];
+  const target = melhor.custoFinal;
 
-  // Cartão breakeven: V * (1 - taxaMensal - cbRate) = target
-  if (vistaCartao.label !== melhorScenario.label) {
-    const divisor = 1 - taxaMensal - cbRate;
-    const be = divisor > 0 ? round(target / divisor) : input.valorVista;
-    const desc = round(input.valorVista - be);
-    breakevens.push({
-      label: "À Vista (Cartão)",
-      valorAtual: input.valorVista,
-      valorBreakeven: be,
-      desconto: desc,
-      descontoPct: round((desc / input.valorVista) * 100),
-      dica: `Peça desconto para ${fmtBRL(be)} no cartão à vista`,
-    });
-  }
-
-  // Parcelado breakeven: busca binária pelo valorParcelado que iguala o target
-  if (parcelado.label !== melhorScenario.label) {
-    let lo = 0;
-    let hi = input.valorParcelado * 3;
-    for (let i = 0; i < 100; i++) {
-      const mid = (lo + hi) / 2;
-      const cf = custoFinalParcelado(input.valorVista, mid, N, taxaMensal, input.usdBrl, system);
-      if (cf < target) lo = mid;
-      else hi = mid;
-    }
-    const be = round((lo + hi) / 2);
-    const desc = round(input.valorParcelado - be);
-    breakevens.push({
-      label: `Parcelado (${N}x)`,
-      valorAtual: input.valorParcelado,
-      valorBreakeven: be,
-      desconto: desc,
-      descontoPct: round((desc / input.valorParcelado) * 100),
-      dica: `O parcelado precisaria ser no máximo ${fmtBRL(be)}`,
-    });
-  }
-
-  return {
-    vistaCartao,
-    vistaPix,
-    parcelado,
-    melhor: melhorScenario.label,
-    breakevens,
-    chartData,
+  // ── Breakeven: que preço faria cada opção empatar com a melhor? ──
+  // O custo final de cada opção é proporcional ao seu preço, então basta
+  // dividir o custo da melhor pelo custo final de cada R$ 1,00 da opção.
+  const custoPorReal: Record<ScenarioKey, number> = {
+    pix: 1,
+    cartao: 1 - taxaMensal - cbRate,
+    parcelado: 1 - rendimentoParcelado(1, N, taxaMensal) - cbRate,
   };
+
+  const dica = (key: ScenarioKey, be: number): string => {
+    if (key === "pix") return `Peça desconto para ${fmtBRL(be)} no PIX`;
+    if (key === "cartao") return `Peça desconto para ${fmtBRL(be)} no cartão à vista`;
+    return `O parcelado precisaria somar no máximo ${fmtBRL(be)} (${N}x de ${fmtBRL(be / N)})`;
+  };
+
+  const breakevenDe = (s: ScenarioResult): BreakevenInfo => {
+    const fator = custoPorReal[s.key];
+    const be = fator > 0 ? round(target / fator) : s.custoEfetivo;
+    const desc = round(s.custoEfetivo - be);
+    return {
+      valorAtual: s.custoEfetivo,
+      valorBreakeven: be,
+      desconto: desc,
+      descontoPct: round((desc / s.custoEfetivo) * 100),
+      dica: dica(s.key, be),
+    };
+  };
+
+  const ranking: RankedScenario[] = ordenados.map((s, i) => {
+    const diferenca = round(s.custoFinal - melhor.custoFinal);
+    return {
+      ...s,
+      posicao: i + 1,
+      diferenca,
+      diferencaPct: target > 0 ? round((diferenca / target) * 100) : 0,
+      deltaPreco: round(s.custoEfetivo - melhor.custoEfetivo),
+      deltaCDI: round(s.rendimentoCDI - melhor.rendimentoCDI),
+      deltaPontos: round(s.cashbackPontos - melhor.cashbackPontos),
+      breakeven: i === 0 ? null : breakevenDe(s),
+    };
+  });
+
+  // ── Chart data: valor ainda não pago (que está rendendo) em cada mês ──
+  // PIX: já pagou, zero desde o início
+  // Cartão: paga tudo no mês 1
+  // Parcelado: sai uma parcela por mês
+  const chartData: CalculationResult["chartData"] = [];
+
+  for (let m = 0; m <= N; m++) {
+    chartData.push({
+      mes: `Mês ${m}`,
+      pix: 0,
+      cartao: m === 0 ? round(input.valorCartao) : 0,
+      parcelado: round(Math.max(0, input.valorParcelado - m * valorParcela)),
+    });
+  }
+
+  return { rewardSystem: system, ranking, chartData };
 }
 
 function round(n: number): number {
